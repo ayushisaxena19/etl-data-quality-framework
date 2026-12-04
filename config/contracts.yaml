@@ -1,0 +1,61 @@
+# =====================================================================
+# Data contracts: what each upstream system promised to deliver.
+# Validated at ingestion (bronze), before any transformation runs.
+#   * a missing REQUIRED column  -> batch is rejected (ContractViolation)
+#   * a missing optional column  -> loaded as NULL, logged as drift
+#   * an unexpected extra column -> dropped, logged as drift (non-breaking)
+# Types are enforced in silver with TRY_CAST; bad values are quarantined.
+# =====================================================================
+sources:
+  customers_cdc:
+    file: customers_cdc.csv
+    owner: core-banking-team
+    columns:
+      op:          {type: VARCHAR, required: true, allowed: [I, U, D]}
+      customer_id: {type: INTEGER, required: true}
+      full_name:   {type: VARCHAR, required: true}
+      email:       {type: VARCHAR, required: false}
+      country:     {type: VARCHAR, required: true}
+      kyc_status:  {type: VARCHAR, required: true}
+      risk_tier:   {type: VARCHAR, required: true}
+      updated_at:  {type: TIMESTAMP, required: true}
+
+  merchants:
+    file: merchants.csv
+    owner: merchant-onboarding-team
+    optional_file: true          # master data, only delivered when it changes
+    columns:
+      merchant_id:   {type: VARCHAR, required: true}
+      merchant_name: {type: VARCHAR, required: true}
+      mcc:           {type: VARCHAR, required: true}
+      country:       {type: VARCHAR, required: true}
+
+  transactions:
+    file: transactions.csv
+    owner: card-switch-team
+    columns:
+      txn_id:      {type: VARCHAR, required: true}
+      event_ts:    {type: TIMESTAMP, required: true}
+      customer_id: {type: INTEGER, required: true}
+      merchant_id: {type: VARCHAR, required: true}
+      amount:      {type: "DECIMAL(18,2)", required: true}
+      currency:    {type: VARCHAR, required: true}
+      status:      {type: VARCHAR, required: true, allowed: [AUTHORIZED, CAPTURED, REFUNDED, DECLINED]}
+      channel:     {type: VARCHAR, required: false}
+
+  fx_rates:
+    file: fx_rates.csv
+    owner: treasury-team
+    columns:
+      rate_date:   {type: DATE, required: true}
+      currency:    {type: VARCHAR, required: true}
+      rate_to_usd: {type: DOUBLE, required: true}
+
+  settlements:
+    file: settlements.csv
+    owner: card-network
+    columns:
+      txn_id:           {type: VARCHAR, required: true}
+      settlement_date:  {type: DATE, required: true}
+      settled_amount:   {type: "DECIMAL(18,2)", required: true}
+      settled_currency: {type: VARCHAR, required: true}

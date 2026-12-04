@@ -1,0 +1,15 @@
+paths:
+  landing: data/landing
+  warehouse: data/warehouse.duckdb
+  reports: reports
+
+pipeline:
+  allow_batch_gaps: false          # refuse to process 11-05 if 11-04 never succeeded
+  fail_on_dq_error: true           # error-severity DQ failures mark the batch FAILED_DQ
+
+reconciliation:
+  amount_tolerance: 0.01           # absolute tolerance per settlement line
+
+anomaly:
+  volume_min_history: 3            # batches needed before volume checks start
+  volume_tolerance_pct: 30         # flag if batch volume deviates >30% from trailing mean

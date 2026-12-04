@@ -1,0 +1,67 @@
+# Silver: clean, conformed, historised. Nothing lost, nothing duplicated.
+layer: silver
+rules:
+  - name: every transaction is either loaded or quarantined
+    check: custom_sql
+    table: silver.transactions
+    dimension: completeness
+    sql: >
+      SELECT ABS((SELECT COUNT(DISTINCT txn_id) FROM silver.transaction_events)
+               - (SELECT COUNT(*) FROM silver.transactions)
+               - (SELECT COUNT(*) FROM silver.quarantine_transactions))
+
+  - name: silver transactions unique on txn_id
+    check: unique
+    table: silver.transactions
+    columns: txn_id
+    dimension: uniqueness
+
+  - name: quarantine rate for batch below 5 percent
+    check: custom_sql
+    table: silver.quarantine_transactions
+    dimension: validity
+    max_failure_pct: 5
+    sql: "SELECT COUNT(*) FROM silver.quarantine_transactions WHERE batch_date = DATE '{batch_date}'"
+    total_sql: >
+      SELECT (SELECT COUNT(*) FROM silver.transactions WHERE first_batch_date = DATE '{batch_date}')
+           + (SELECT COUNT(*) FROM silver.quarantine_transactions WHERE batch_date = DATE '{batch_date}')
+
+  - name: customer SCD2 history is consistent
+    check: scd2_integrity
+    table: silver.dim_customer
+    key: customer_id
+    dimension: consistency
+
+  - name: customer surrogate key unique
+    check: unique
+    table: silver.dim_customer
+    columns: customer_sk
+    dimension: uniqueness
+
+  - name: risk tier values are valid
+    check: accepted_values
+    table: silver.dim_customer
+    column: risk_tier
+    values: [LOW, MEDIUM, HIGH]
+    dimension: validity
+
+  - name: customer emails are well-formed
+    check: regex_match
+    table: silver.dim_customer
+    column: email
+    pattern: "[a-z0-9._%+-]+@[a-z0-9.-]+[.][a-z]+"
+    dimension: validity
+    severity: warning
+
+  - name: FX rates positive
+    check: value_range
+    table: silver.fx_rates
+    column: rate_to_usd
+    min_value: 0.000001
+    dimension: validity
+
+  - name: one FX rate per day and currency
+    check: unique
+    table: silver.fx_rates
+    columns: [rate_date, currency]
+    dimension: uniqueness

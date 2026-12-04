@@ -1,0 +1,121 @@
+# Gold: what finance and risk teams consume. Must be complete, accurate and on time.
+layer: gold
+rules:
+  - name: fact schema matches the published contract
+    check: schema_match
+    table: gold.fact_transactions
+    dimension: consistency
+    columns:
+      txn_id: VARCHAR
+      txn_ts: TIMESTAMP
+      txn_date: DATE
+      last_event_ts: TIMESTAMP
+      status: VARCHAR
+      channel: VARCHAR
+      event_count: BIGINT
+      customer_sk: VARCHAR
+      customer_id: INTEGER
+      risk_tier_at_txn: VARCHAR
+      customer_country: VARCHAR
+      merchant_id: VARCHAR
+      mcc: VARCHAR
+      merchant_country: VARCHAR
+      is_cross_border: BOOLEAN
+      amount: DECIMAL(18,2)
+      currency: VARCHAR
+      fx_rate: DOUBLE
+      fx_rate_date: DATE
+      amount_usd: DOUBLE
+      batch_date: DATE
+      is_late_arrival: BOOLEAN
+
+  - name: silver to gold partition checksum by txn_date
+    check: partition_checksum
+    table: gold.fact_transactions
+    source_sql: "SELECT txn_id, txn_date, amount FROM silver.transactions"
+    target_sql: "SELECT txn_id, txn_date, amount FROM gold.fact_transactions"
+    partition_col: txn_date
+    key_cols: [txn_id]
+    measure: amount
+    dimension: completeness
+
+  - name: fact unique on txn_id
+    check: unique
+    table: gold.fact_transactions
+    columns: txn_id
+    dimension: uniqueness
+
+  - name: fact keys and conversions populated
+    check: expression
+    table: gold.fact_transactions
+    expression: "customer_sk IS NOT NULL AND fx_rate IS NOT NULL AND amount_usd IS NOT NULL"
+    dimension: completeness
+
+  - name: amount_usd equals amount times fx_rate
+    check: expression
+    table: gold.fact_transactions
+    expression: "ABS(amount_usd - ROUND(CAST(amount AS DOUBLE) * fx_rate, 2)) <= 0.01"
+    dimension: accuracy
+
+  - name: FX rate never taken from the future
+    check: expression
+    table: gold.fact_transactions
+    expression: "fx_rate_date <= txn_date"
+    dimension: accuracy
+
+  - name: FX fallback rate at most 3 days old
+    check: expression
+    table: gold.fact_transactions
+    expression: "txn_date - fx_rate_date <= 3"
+    dimension: timeliness
+    severity: warning
+
+  - name: fact customer_sk exists in dimension
+    check: referential_integrity
+    table: gold.fact_transactions
+    column: customer_sk
+    ref_table: silver.dim_customer
+    ref_column: customer_sk
+    dimension: consistency
+
+  - name: point-in-time customer attributes are correct
+    description: independent re-derivation of the SCD2 lookup with a correlated subquery
+    check: custom_sql
+    table: gold.fact_transactions
+    dimension: accuracy
+    sql: >
+      SELECT COUNT(*) FROM gold.fact_transactions f
+      WHERE f.risk_tier_at_txn IS DISTINCT FROM (
+          SELECT c.risk_tier FROM silver.dim_customer c
+          WHERE c.customer_id = f.customer_id AND c.valid_from <= f.txn_ts
+          ORDER BY c.valid_from DESC LIMIT 1)
+
+  - name: merchant KPIs reconcile to fact
+    check: aggregate_match
+    table: gold.agg_daily_merchant
+    source_sql: "SELECT SUM(amount_usd) FROM gold.fact_transactions WHERE status = 'CAPTURED'"
+    target_sql: "SELECT SUM(captured_usd) FROM gold.agg_daily_merchant"
+    tolerance: 0.05
+    dimension: accuracy
+
+  - name: no currency mismatches with card network
+    check: custom_sql
+    table: gold.settlement_recon
+    dimension: accuracy
+    sql: "SELECT COUNT(*) FROM gold.settlement_recon WHERE recon_status = 'CURRENCY_MISMATCH'"
+
+  - name: settlement break rate below 5 percent
+    check: custom_sql
+    table: gold.settlement_recon
+    dimension: accuracy
+    severity: warning           # breaks go to the operations team's exception queue
+    max_failure_pct: 5
+    sql: "SELECT COUNT(*) FROM gold.settlement_recon WHERE recon_status <> 'MATCHED'"
+    total_sql: "SELECT COUNT(*) FROM gold.settlement_recon"
+
+  - name: gold data is fresh for the batch
+    check: freshness
+    table: gold.fact_transactions
+    column: txn_date
+    max_lag_days: 0
+    dimension: timeliness

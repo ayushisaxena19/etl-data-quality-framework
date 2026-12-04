@@ -1,0 +1,60 @@
+# Bronze: did we receive what upstream sent, and does it look like a normal day?
+layer: bronze
+rules:
+  - name: file rows equal loaded rows (all sources)
+    check: custom_sql
+    table: meta.ingestion_audit
+    dimension: completeness
+    sql: >
+      SELECT COUNT(*) FROM meta.ingestion_audit
+      WHERE batch_date = DATE '{batch_date}' AND file_rows <> loaded_rows
+
+  - name: transaction volume within normal range
+    check: volume_anomaly
+    table: bronze.transactions
+    batch_column: _batch_date
+    min_history: "{volume_min_history}"
+    tolerance_pct: "{volume_tolerance_pct}"
+    dimension: completeness
+    severity: warning          # page the on-call, but don't block finance reporting
+
+  - name: no schema drift in source files
+    check: custom_sql
+    table: meta.schema_drift_log
+    dimension: consistency
+    severity: warning
+    sql: "SELECT COUNT(*) FROM meta.schema_drift_log WHERE batch_date = DATE '{batch_date}'"
+
+  - name: transaction status values are known
+    check: accepted_values
+    table: bronze.transactions
+    column: status
+    values: [AUTHORIZED, CAPTURED, REFUNDED, DECLINED]
+    where: "_batch_date = DATE '{batch_date}'"
+    dimension: validity
+
+  - name: CDC operation codes are known
+    check: accepted_values
+    table: bronze.customers_cdc
+    column: op
+    values: [I, U, D]
+    where: "_batch_date = DATE '{batch_date}'"
+    dimension: validity
+
+  - name: late-arriving events below 5 percent
+    check: expression
+    table: bronze.transactions
+    expression: "CAST(TRY_CAST(event_ts AS TIMESTAMP) AS DATE) >= _batch_date"
+    where: "_batch_date = DATE '{batch_date}'"
+    max_failure_pct: 5
+    dimension: timeliness
+    severity: warning
+
+  - name: FX rates delivered for every known currency
+    check: custom_sql
+    table: bronze.fx_rates
+    dimension: completeness
+    severity: warning          # pipeline falls back to the previous rate
+    sql: >
+      SELECT COUNT(*) FROM (SELECT DISTINCT currency FROM bronze.fx_rates) known
+      WHERE currency NOT IN (SELECT currency FROM bronze.fx_rates WHERE _batch_date = DATE '{batch_date}')
